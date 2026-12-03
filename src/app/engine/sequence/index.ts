@@ -399,5 +399,19 @@ export type {
   TargetSequenceResult,
 } from './types';
 export { computeSequenceOdds, estimateSequenceComplexity, summarizeFocusStrategy } from './single-target';
+export type { SequenceEngine, RowQueryState, RowQueryResult } from './single-target';
+export { buildSequenceEngine, queryFocusTreeNode } from './single-target';
 export { computeMultiTargetSequenceOdds, chanceToDestroyAllTargets } from './multi-target';
+export type {
+  FocusTreeQueryState,
+  FocusTreeNode,
+  FocusTreeRollNode,
+  FocusTreeRofRollNode,
+  FocusTreeBuyDecisionNode,
+  FocusTreeTargetTransitionNode,
+  FocusTreeTerminalNode,
+  FocusTreePriorOutcomeSplitNode,
+  FocusTreeRollBucket,
+} from './focus-tree';
+export { queryFocusTree, buildFreshTargetState } from './focus-tree';
 export { MAX_SEQUENCE_COMPLEXITY } from './constants';

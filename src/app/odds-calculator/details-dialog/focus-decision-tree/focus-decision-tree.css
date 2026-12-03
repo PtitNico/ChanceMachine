@@ -1,0 +1,185 @@
+.focus-tree {
+  margin-bottom: 1.5rem;
+}
+
+.focus-tree__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.3rem;
+}
+
+.focus-tree__title {
+  font-family: 'Rajdhani', sans-serif;
+  font-weight: 600;
+  font-size: 0.85rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin: 0;
+}
+
+.focus-tree__back {
+  background: none;
+  border: 1px solid var(--line);
+  padding: 0.25rem 0.6rem;
+  font-family: 'Inter', sans-serif;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.focus-tree__back:hover {
+  border-color: var(--brass);
+  color: var(--text);
+}
+
+.focus-tree__caption {
+  margin: 0 0 0.75rem;
+  font-family: 'Inter', sans-serif;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.focus-tree__loading,
+.focus-tree__error {
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.focus-tree__error {
+  color: #e08a7d;
+}
+
+.focus-tree__node {
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+  padding: 0.7rem 0.8rem;
+}
+
+.focus-tree__node--loading {
+  opacity: 0.6;
+}
+
+.focus-tree__heading {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.4rem;
+}
+
+.focus-tree__icon {
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.focus-tree__weapon {
+  font-family: 'Inter', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.focus-tree__vs {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem;
+  color: var(--text-dim);
+}
+
+.focus-tree__recommendation {
+  margin: 0 0 0.6rem;
+  font-family: 'Inter', sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.focus-tree__recommendation--nested {
+  margin-top: 0.3rem;
+  font-size: 0.8rem;
+}
+
+.focus-tree__branches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.focus-tree__branch,
+.focus-tree__bucket {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 0.4rem 0.65rem;
+  font-family: 'Inter', sans-serif;
+  font-size: 0.78rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.focus-tree__branch:hover:not(:disabled),
+.focus-tree__bucket:hover:not(:disabled) {
+  border-color: var(--brass);
+}
+
+.focus-tree__branch--active {
+  border-color: var(--brass);
+  background: var(--panel-raised);
+}
+
+.focus-tree__branch:disabled,
+.focus-tree__bucket:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.focus-tree__branch--continue {
+  background: var(--brass);
+  color: var(--bg);
+  border-color: var(--brass);
+  font-weight: 600;
+}
+
+.focus-tree__branch--continue:hover:not(:disabled) {
+  background: var(--brass-bright);
+  border-color: var(--brass-bright);
+}
+
+.focus-tree__pct {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.focus-tree__buckets {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  margin-top: 0.4rem;
+  padding-left: 0.9rem;
+  border-left: 2px solid var(--line);
+}
+
+.focus-tree__buckets .focus-tree__bucket {
+  justify-content: space-between;
+}
+
+/* A `'priorOutcomeSplit'` node's own buckets sit at the TOP of the node, not nested under a Hit/Crit
+   toggle - no indent/rule needed, unlike .focus-tree__buckets's default nested styling above. */
+.focus-tree__buckets--top {
+  padding-left: 0;
+  border-left: none;
+  margin-top: 0;
+}
+
+.focus-tree__caption--inline {
+  margin: 0 0 0.5rem;
+}

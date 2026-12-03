@@ -39,6 +39,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: 'Unreleased',
+    items: [
+      'Added an interactive decision tree below the Focus strategy summary in the Details pop-up: click through hit/miss/crit, Rate of Fire rolls, and buy decisions roll by roll to see exactly when the optimal policy boosts or buys, instead of just the summarized version.',
+    ],
+  },
+  {
     date: '2026-10-02',
     items: [
       'Added Auto 1 damage, Auto d3 damage, and Anatomical Precision attack effects.',

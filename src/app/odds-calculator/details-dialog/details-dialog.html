@@ -41,6 +41,12 @@
         </div>
       }
     </div>
+    <app-focus-decision-tree
+      [attacks]="attacks()"
+      [targets]="targets()"
+      [targetNames]="targetNames()"
+      [attackerNames]="attackerNames()"
+    />
   }
 
   <div class="steps">

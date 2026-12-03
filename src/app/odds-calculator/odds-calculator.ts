@@ -108,7 +108,7 @@ export class OddsCalculator {
    *  `sequence.ts`'s `SequencedAttack` doc comment for why `attackerName` can't be used for that.
    *  `targets()` is passed through so each row's own `eligibleTargetIds` (stable ids) can be
    *  resolved into the engine's index-based `eligibleTargetIndices`. */
-  private readonly sequencedAttacks = computed<SequencedAttack[]>(() => {
+  protected readonly sequencedAttacks = computed<SequencedAttack[]>(() => {
     const result: SequencedAttack[] = [];
     const targets = this.targets();
     this.attackers().forEach((attacker, attackerIndex) => {
@@ -168,7 +168,7 @@ export class OddsCalculator {
   }
 
   /** Recomputed automatically whenever any target's own profile changes. */
-  private readonly sequenceTargets = computed<SequenceTarget[]>(() => this.targets().map(OddsCalculator.toSequenceTarget));
+  protected readonly sequenceTargets = computed<SequenceTarget[]>(() => this.targets().map(OddsCalculator.toSequenceTarget));
 
   /** `OddsEngine` runs the actual computation in a Web Worker (see its own doc comment) - this
    *  effect just kicks off a new run whenever the inputs change; the result/progress/calculating/
@@ -316,6 +316,12 @@ export class OddsCalculator {
    *  an attacker with no weapon in range of some target would still print a misleading "rarely
    *  worth spending Focus here" bullet for a target it could never even reach. Empty whenever no
    *  attacker has Focus active. */
+  /** Display name per attacker index, in order - the same `attackerDisplayName` naming
+   *  `focusStrategyBlocks` already uses for its own headings, exposed separately so the interactive
+   *  Focus decision tree (`FocusDecisionTree`) can label a roll node's own attacker without
+   *  duplicating that lookup. */
+  protected readonly attackerNames = computed<string[]>(() => this.attackers().map((attacker, index) => attackerDisplayName(attacker, index)));
+
   protected readonly focusStrategyBlocks = computed<FocusStrategyBlock[]>(() => {
     const results = this.sequence();
     const attackers = this.attackers();

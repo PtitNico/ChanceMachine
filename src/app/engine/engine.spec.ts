@@ -6,9 +6,13 @@ import {
   computeMultiTargetSequenceOdds,
   computeSequenceOdds,
   estimateSequenceComplexity,
+  RowQueryState,
   SequencedAttack,
   SequenceStepResult,
   SequenceTarget,
+  buildSequenceEngine,
+  queryFocusTree,
+  queryFocusTreeNode,
   summarizeFocusStrategy,
 } from './sequence';
 
@@ -3507,6 +3511,234 @@ describe('sequence engine - Attacker Charge (first-shot-only boost)', () => {
     // but the shred continuations riding on it are not.
     expect(avgDamage(charged)).toBeLessThan(avgDamage(bugEquivalent));
     expect(avgDamage(charged)).toBeGreaterThan(avgDamage(neverBoosted));
+  });
+});
+
+describe('sequence engine - interactive Focus decision tree (queryFocusTreeNode / queryFocusTree)', () => {
+  const initialDebuffs = {
+    knockedDown: false, stationary: false, iceCageStacks: 0, shadowbind: false, blind: false,
+    paralyzed: false, flare: false, weaken: false, armPenalty: 0, dispelled: false, grievouslyWounded: false,
+  };
+
+  function rootState(overrides: Partial<RowQueryState> = {}): RowQueryState {
+    return {
+      row: 0, shotsRemainingThisRow: 0, isFirstShot: true, debuffState: initialDebuffs, boxes: 15,
+      focusLeft: 0, furyLeft: 0, shieldGuardsLeft: 0, scapegoatsLeft: 0, pmMask: 0, kotdOffLeft: 0, kotdDefLeft: 0,
+      attackerFocusLeft: [], sustained: false,
+      ...overrides,
+    };
+  }
+
+  function attack(overrides: Partial<SequencedAttack> = {}): SequencedAttack {
+    return { id: 'a', attackerName: 'Attacker', label: 'Weapon 1', type: 'melee', stat: 6, pow: 12, ...overrides };
+  }
+
+  // The session's own hand-verified scenario: DEF13/ARM15/15 boxes/MAT6/3 Focus/POW12 - already
+  // confirmed by hand this session to boost the initial damage roll (not the attack roll), and to
+  // recommend buying (unboosted) follow-up attacks once Focus remains after a miss.
+  it('root roll node matches the known-correct policy for the hand-verified DEF13/ARM15/15box/MAT6/3Focus/POW12 scenario', () => {
+    const target: SequenceTarget = { def: 13, arm: 15, boxes: 15 };
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 3 })];
+    const engine = buildSequenceEngine(attacks, target);
+
+    const root = queryFocusTreeNode(engine, attacks, rootState({ attackerFocusLeft: [3] }));
+    expect(root.kind).toBe('roll');
+    if (root.kind !== 'roll') return;
+
+    expect(root.hasFocus).toBe(true);
+    expect(root.boostAttackRoll).toBe(false);
+    expect(root.missChance).toBeCloseTo(1 - 21 / 36, 6); // MAT6 vs DEF13 needs 7+ on 2d6
+
+    const hit = root.hitBranches.find((b) => b.flavor === 'hit');
+    expect(hit?.boostDamageRoll).toBe(true);
+
+    // Buckets partition the full hit-flavor probability mass exactly (survivors + destroyed).
+    const bucketTotal = (hit?.buckets ?? []).reduce((sum, b) => sum + b.probability, 0);
+    expect(bucketTotal).toBeCloseTo(hit?.probability ?? 0, 9);
+  });
+
+  it('omits a separate Crit branch for a plain weapon (no crit-specific effect), folding its mass into Hit', () => {
+    const target: SequenceTarget = { def: 13, arm: 15, boxes: 15 };
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 3 })];
+    const engine = buildSequenceEngine(attacks, target);
+
+    const root = queryFocusTreeNode(engine, attacks, rootState({ attackerFocusLeft: [3] }));
+    expect(root.kind).toBe('roll');
+    if (root.kind !== 'roll') return;
+
+    expect(root.hitBranches.map((b) => b.flavor)).toEqual(['hit']);
+    const hit = root.hitBranches[0];
+    // Combined hit+crit probability (50.0% + 8.3%), same as the natural hitChance for MAT6 vs DEF13.
+    expect(hit.probability).toBeCloseTo(21 / 36, 6);
+  });
+
+  it('keeps a separate Crit branch when the weapon has a genuine crit-specific effect (Critical Shred)', () => {
+    const target: SequenceTarget = { def: 13, arm: 15, boxes: 15 };
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 3, criticalShred: true })];
+    const engine = buildSequenceEngine(attacks, target);
+
+    const root = queryFocusTreeNode(engine, attacks, rootState({ attackerFocusLeft: [3] }));
+    expect(root.kind).toBe('roll');
+    if (root.kind !== 'roll') return;
+
+    expect(root.hitBranches.map((b) => b.flavor).sort()).toEqual(['crit', 'hit']);
+  });
+
+  it('recommends buying (unboosted) follow-up attacks after the initial attack misses, decrementing Focus each time', () => {
+    const target: SequenceTarget = { def: 13, arm: 15, boxes: 15 };
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 3 })];
+    const engine = buildSequenceEngine(attacks, target);
+    const cache = new Map();
+
+    const root = queryFocusTreeNode(engine, attacks, rootState({ attackerFocusLeft: [3] }), cache);
+    expect(root.kind).toBe('roll');
+    if (root.kind !== 'roll') return;
+
+    const afterMiss = queryFocusTreeNode(engine, attacks, root.missNext, cache);
+    expect(afterMiss.kind).toBe('buyDecision');
+    if (afterMiss.kind !== 'buyDecision') return;
+    expect(afterMiss.focusLeft).toBe(3);
+    expect(afterMiss.recommendation).not.toBe('stop');
+    if (afterMiss.recommendation === 'stop') return;
+    expect(afterMiss.recommendation.weaponLabel).toBe('Weapon 1');
+
+    const bought = queryFocusTreeNode(engine, attacks, afterMiss.next, cache);
+    expect(bought.kind).toBe('roll');
+    if (bought.kind !== 'roll') return;
+    // The FIRST bought attack (2 Focus still left afterward, more buying still worth preserving for)
+    // is not damage-boosted - only the initial swing was, matching the hand-verified policy shape.
+    const boughtHit = bought.hitBranches.find((b) => b.flavor === 'hit');
+    expect(boughtHit?.boostDamageRoll).toBe(false);
+
+    const afterBoughtMiss = queryFocusTreeNode(engine, attacks, bought.missNext, cache);
+    expect(afterBoughtMiss.kind).toBe('buyDecision');
+    if (afterBoughtMiss.kind !== 'buyDecision') return;
+    expect(afterBoughtMiss.focusLeft).toBe(2); // decremented from 3 by the first buy
+  });
+
+  it('branches a Rate of Fire row into one node per distinct total shot count before any dice roll', () => {
+    const target: SequenceTarget = { def: 13, arm: 15, boxes: 30 };
+    const attacks = [attack({ type: 'ranged', attackerIndex: 0, attackerFocus: 2, rof: 'd3' })];
+    const engine = buildSequenceEngine(attacks, target);
+
+    const root = queryFocusTreeNode(engine, attacks, rootState({ attackerFocusLeft: [2] }));
+    expect(root.kind).toBe('rofRoll');
+    if (root.kind !== 'rofRoll') return;
+
+    // attackCount defaults to 1, d3 adds 1-3 extra shots -> total shots range 2-4, each 1/3.
+    expect(root.branches.map((b) => b.count).sort()).toEqual([2, 3, 4]);
+    const total = root.branches.reduce((sum, b) => sum + b.probability, 0);
+    expect(total).toBeCloseTo(1, 9);
+    for (const branch of root.branches) {
+      expect(branch.next.shotsRemainingThisRow).toBe(branch.count);
+      expect(branch.next.isFirstShot).toBe(true);
+    }
+  });
+
+  it('redirects a destroyed target mid-volley to the next target, carrying leftover Focus and the exact resume position', () => {
+    const targets: SequenceTarget[] = [
+      { def: 13, arm: 15, boxes: 3 }, // dies easily
+      { def: 13, arm: 15, boxes: 15 },
+    ];
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 2, attackCount: 2 })];
+    const engines = new Map<number, ReturnType<typeof buildSequenceEngine>>();
+    const getEngine = (targetIndex: number) => {
+      let e = engines.get(targetIndex);
+      if (!e) {
+        e = buildSequenceEngine(attacks, targets[targetIndex]);
+        engines.set(targetIndex, e);
+      }
+      return e;
+    };
+    const cache = new Map();
+
+    const root = queryFocusTree(getEngine, attacks, targets, { ...rootState({ attackerFocusLeft: [2], boxes: 3 }), targetIndex: 0 }, cache);
+    expect(root.kind).toBe('roll');
+    if (root.kind !== 'roll') return;
+
+    const hit = root.hitBranches.find((b) => b.flavor === 'hit');
+    const destroyedBucket = hit?.buckets.find((b) => b.boxesRange === 'destroyed');
+    expect(destroyedBucket?.next).not.toBeNull();
+    expect(destroyedBucket?.next?.targetIndex).toBe(1);
+    expect(destroyedBucket?.next?.row).toBe(0);
+    // attackCount=2, killed on shot 1 -> 1 shot still owed, resumed (not a fresh Rate of Fire roll).
+    expect(destroyedBucket?.next?.shotsRemainingThisRow).toBe(1);
+    expect(destroyedBucket?.next?.isFirstShot).toBe(false);
+    expect(destroyedBucket?.next?.boxes).toBe(15); // target 2's own fresh boxes, not target 1's
+
+    if (destroyedBucket?.next) {
+      const target2Node = queryFocusTree(getEngine, attacks, targets, destroyedBucket.next, cache);
+      expect(target2Node.kind).toBe('roll');
+      if (target2Node.kind === 'roll') expect(target2Node.targetIndex).toBe(1);
+    }
+  });
+
+  it('never redirects a target that merely survived its own configured rows - only a genuine destroy hands off', () => {
+    const targets: SequenceTarget[] = [
+      { def: 13, arm: 15, boxes: 500 }, // effectively unkillable this attack
+      { def: 13, arm: 15, boxes: 15 },
+    ];
+    // No Focus at all - root itself auto-resolves transparently (see the non-focus-prefix tests
+    // below), landing directly on 'terminal' since one attack can never dent 500 boxes.
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 0 })];
+    const getEngine = (targetIndex: number) => buildSequenceEngine(attacks, targets[targetIndex]);
+    const cache = new Map();
+
+    const root = queryFocusTree(getEngine, attacks, targets, { ...rootState({ attackerFocusLeft: [], boxes: 500 }), targetIndex: 0 }, cache);
+    expect(root.kind).toBe('terminal');
+    if (root.kind === 'terminal') expect(root.destroyed).toBe(false);
+  });
+
+  it('silently skips a non-Focus attacker\'s own rows, going straight to the next Focus-enabled attacker\'s own decision', () => {
+    const target: SequenceTarget = { def: 13, arm: 15, boxes: 15 };
+    const attacks = [
+      // Attacker 0: no Focus - should never surface as its own 'roll' node.
+      attack({ id: 'a', attackerIndex: 0, attackerFocus: 0 }),
+      // Attacker 1: has Focus - this is the FIRST node the tree should ever show.
+      attack({ id: 'b', attackerIndex: 1, attackerFocus: 2, label: 'Weapon 2' }),
+    ];
+    const engine = buildSequenceEngine(attacks, target);
+
+    const root = queryFocusTreeNode(engine, attacks, rootState({ attackerFocusLeft: [2] }));
+    // Either a clean pass-through 'roll' node for attacker 1 (the common case - attacker 0's own
+    // single small hit essentially never changes attacker 1's own recommendation), or, if it
+    // genuinely does, a 'priorOutcomeSplit' bucketed the same way any other damage outcome is -
+    // never attacker 0's own raw hit/miss/crit.
+    expect(['roll', 'priorOutcomeSplit']).toContain(root.kind);
+    if (root.kind === 'roll') {
+      expect(root.attackerIndex).toBe(1);
+      expect(root.weaponLabel).toBe('Weapon 2');
+    } else if (root.kind === 'priorOutcomeSplit') {
+      for (const bucket of root.buckets) {
+        if (bucket.next) {
+          const inner = queryFocusTreeNode(engine, attacks, bucket.next);
+          expect(inner.kind).toBe('roll');
+          if (inner.kind === 'roll') expect(inner.attackerIndex).toBe(1);
+        }
+      }
+    }
+  });
+
+  it('redirects to the next target when a non-Focus attacker\'s own row certainly destroys the current one', () => {
+    const targets: SequenceTarget[] = [
+      { def: 13, arm: 15, boxes: 1 }, // one box - the non-Focus attacker's own hit always kills it
+      { def: 13, arm: 15, boxes: 15 },
+    ];
+    const attacks = [attack({ attackerIndex: 0, attackerFocus: 0, pow: 100 })]; // guaranteed lethal on any hit
+    const getEngine = (targetIndex: number) => buildSequenceEngine(attacks, targets[targetIndex]);
+    const cache = new Map();
+
+    const root = queryFocusTree(getEngine, attacks, targets, { ...rootState({ attackerFocusLeft: [], boxes: 1 }), targetIndex: 0 }, cache);
+    // A miss still leaves target 1 alive (terminal); this attacker has no way to reliably hit, so
+    // root itself is a split between "missed, target 1 survives" and "hit, target 1 dies, target 2
+    // takes over" - or, if MAT is high enough that a miss is impossible, straight to the transition.
+    if (root.kind === 'priorOutcomeSplit') {
+      const destroyedBucket = root.buckets.find((b) => b.boxesRange === 'destroyed');
+      expect(destroyedBucket?.next?.targetIndex).toBe(1);
+    } else {
+      expect(root.kind).toBe('targetTransition');
+      if (root.kind === 'targetTransition') expect(root.toTargetIndex).toBe(1);
+    }
   });
 });
 

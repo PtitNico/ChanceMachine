@@ -1,0 +1,148 @@
+<div class="focus-tree">
+  <div class="focus-tree__header">
+    <h3 class="focus-tree__title">Interactive decision tree</h3>
+    @if (canGoBack()) {
+      <button type="button" class="focus-tree__back" (click)="back()">← Back</button>
+    }
+  </div>
+  <p class="focus-tree__caption">
+    Click through what happens next, roll by roll - buckets are grouped by boxes remaining only where the recommendation actually changes, not by every possible damage roll.
+  </p>
+
+  @if (errorMessage(); as message) {
+    <p class="focus-tree__error">{{ message }}</p>
+  } @else if (node(); as n) {
+    @switch (n.kind) {
+      @case ('roll') {
+        <div class="focus-tree__node" [class.focus-tree__node--loading]="loading()">
+          <div class="focus-tree__heading">
+            <span class="focus-tree__icon">{{ typeEmoji[n.weaponType] }}</span>
+            <span class="focus-tree__weapon">{{ attackerName(n.attackerIndex) }} - {{ n.weaponLabel }}</span>
+            @if (targetNames().length > 1) {
+              <span class="focus-tree__vs">vs {{ targetName(n.targetIndex) }}</span>
+            }
+          </div>
+          @if (n.hasFocus) {
+            <p class="focus-tree__recommendation">
+              {{ n.boostAttackRoll ? 'Boost the attack roll.' : "Don't boost the attack roll." }}
+            </p>
+          }
+          <div class="focus-tree__branches">
+            @if (n.missChance > 0) {
+              <button type="button" class="focus-tree__branch" [disabled]="loading()" (click)="selectBranch(n.missNext)">
+                <span>Miss</span>
+                <span class="focus-tree__pct">{{ pct(n.missChance) }}</span>
+              </button>
+            }
+            @for (branch of n.hitBranches; track branch.flavor) {
+              <button
+                type="button"
+                class="focus-tree__branch"
+                [class.focus-tree__branch--active]="expandedFlavor() === branch.flavor"
+                [disabled]="loading()"
+                (click)="toggleFlavor(branch.flavor)"
+              >
+                <span>{{ branch.flavor === 'crit' ? 'Crit' : 'Hit' }}</span>
+                <span class="focus-tree__pct">{{ pct(branch.probability) }}</span>
+              </button>
+              @if (expandedFlavor() === branch.flavor) {
+                <div class="focus-tree__buckets">
+                  @if (n.hasFocus) {
+                    <p class="focus-tree__recommendation focus-tree__recommendation--nested">
+                      {{ branch.boostDamageRoll ? 'Boost the damage roll.' : "Don't boost the damage roll." }}
+                    </p>
+                  }
+                  @for (bucket of branch.buckets; track $index) {
+                    <button type="button" class="focus-tree__bucket" [disabled]="loading()" (click)="selectBranch(bucket.next)">
+                      @if (bucket.boxesRange === 'destroyed') {
+                        <span>Target destroyed</span>
+                      } @else if (bucket.boxesRange[0] === bucket.boxesRange[1]) {
+                        <span>{{ bucket.boxesRange[0] }} box left</span>
+                      } @else {
+                        <span>{{ bucket.boxesRange[0] }}-{{ bucket.boxesRange[1] }} boxes left</span>
+                      }
+                      <span class="focus-tree__pct">{{ pct(bucket.probability) }}</span>
+                    </button>
+                  }
+                </div>
+              }
+            }
+          </div>
+        </div>
+      }
+      @case ('rofRoll') {
+        <div class="focus-tree__node" [class.focus-tree__node--loading]="loading()">
+          <div class="focus-tree__heading">
+            <span class="focus-tree__icon">{{ typeEmoji[n.weaponType] }}</span>
+            <span class="focus-tree__weapon">{{ attackerName(n.attackerIndex) }} - {{ n.weaponLabel }}'s Rate of Fire roll</span>
+          </div>
+          <div class="focus-tree__branches">
+            @for (branch of n.branches; track branch.count) {
+              <button type="button" class="focus-tree__branch" [disabled]="loading()" (click)="selectBranch(branch.next)">
+                <span>{{ branch.count }} shots</span>
+                <span class="focus-tree__pct">{{ pct(branch.probability) }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+      @case ('buyDecision') {
+        <div class="focus-tree__node" [class.focus-tree__node--loading]="loading()">
+          <div class="focus-tree__heading">
+            <span class="focus-tree__weapon">{{ attackerName(n.attackerIndex) }} - {{ n.focusLeft }} Focus left</span>
+          </div>
+          <p class="focus-tree__recommendation">
+            @if (n.recommendation === 'stop') {
+              Stop spending Focus.
+            } @else {
+              Buy an attack with {{ typeEmoji[n.recommendation.weaponType] }} {{ n.recommendation.weaponLabel }}.
+            }
+          </p>
+          <button type="button" class="focus-tree__branch focus-tree__branch--continue" [disabled]="loading()" (click)="selectBranch(n.next)">
+            Continue →
+          </button>
+        </div>
+      }
+      @case ('targetTransition') {
+        <div class="focus-tree__node" [class.focus-tree__node--loading]="loading()">
+          <p class="focus-tree__recommendation">
+            {{ targetName(n.fromTargetIndex) }} destroyed - moving on to {{ targetName(n.toTargetIndex) }}.
+          </p>
+          <button type="button" class="focus-tree__branch focus-tree__branch--continue" [disabled]="loading()" (click)="selectBranch(n.next)">
+            Continue →
+          </button>
+        </div>
+      }
+      @case ('terminal') {
+        <div class="focus-tree__node">
+          <p class="focus-tree__recommendation">
+            {{ n.destroyed ? 'Target destroyed.' : 'Nothing more happens here.' }}
+          </p>
+        </div>
+      }
+      @case ('priorOutcomeSplit') {
+        <div class="focus-tree__node" [class.focus-tree__node--loading]="loading()">
+          <p class="focus-tree__caption focus-tree__caption--inline">
+            What happened just before this changes what to do next:
+          </p>
+          <div class="focus-tree__buckets focus-tree__buckets--top">
+            @for (bucket of n.buckets; track $index) {
+              <button type="button" class="focus-tree__bucket" [disabled]="loading()" (click)="selectBranch(bucket.next)">
+                @if (bucket.boxesRange === 'destroyed') {
+                  <span>Target destroyed</span>
+                } @else if (bucket.boxesRange[0] === bucket.boxesRange[1]) {
+                  <span>{{ bucket.boxesRange[0] }} box left</span>
+                } @else {
+                  <span>{{ bucket.boxesRange[0] }}-{{ bucket.boxesRange[1] }} boxes left</span>
+                }
+                <span class="focus-tree__pct">{{ pct(bucket.probability) }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+    }
+  } @else {
+    <p class="focus-tree__loading">Loading…</p>
+  }
+</div>

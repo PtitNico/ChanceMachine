@@ -1485,7 +1485,32 @@ function resolveAttackChainForward(
   next: Map<string, { state: FwdState; probability: number }>,
   destroyed: DestroyedAccumulator,
   downstreamRow: number,
-  downstreamShotsRemaining: number
+  downstreamShotsRemaining: number,
+  // Optional observer, fired once per FINAL (non-Shred-continuing) branch with this whole attack
+  // instance's own outcome flavor (the ORIGINAL roll's hit/crit/miss - see the module doc comment's
+  // Critical Shred section for why a chain's own intermediate flavors never surface past this
+  // function; any continuation depth implies the original roll crit, so `'crit'` is used there too),
+  // the resulting box count, whether this branch destroys the target, and its own probability
+  // (relative to this call's own `probability`). A pure side-effect callback - never changes what
+  // flows into `next`/`destroyed`/`stats` for the two existing callers (`resolveRofAttackForward`,
+  // `resolveBoughtAttacksForward`), which both omit it. Exists so the Focus decision tree's
+  // point-query (`queryFocusTreeNode`) can observe a single query state's own concrete branch
+  // outcomes without re-deriving any of this function's Puppet Master/Knowledge of the Damned/Tough/
+  // Rapid Healing/Shred resolution logic.
+  // `fwd` is `null` exactly when `destroyed` is true (nothing further to resolve into) - passes the
+  // SAME `FwdState` object `next`/`continuing` below get keyed on, not just `boxes`, since a target's
+  // own Focus/Fury/Shield Guard/Scapegoat spend and any newly-inflicted debuff can differ per branch
+  // too (`bestAction`'s own adaptive choice - see `ResourceBranch`), not just box count. The trailing
+  // `resultingAttackerFocusLeft` is passed even when `destroyed` (where `fwd` itself is `null`) - a
+  // multi-target caller (`focus-tree.ts`) still needs it to correctly hand this attacker's own
+  // leftover Focus to whatever target comes next, exactly like `recordDestroyed` already does.
+  onBranch?: (flavor: 'miss' | 'hit' | 'crit', fwd: FwdState | null, destroyed: boolean, probability: number, resultingAttackerFocusLeft: number[]) => void,
+  // Companion observer for the two Attacker Focus boost CHOICES themselves (as opposed to `onBranch`'s
+  // own final outcomes) - fired at the exact same two points `recordFocusPolicy` already reports from
+  // below, reusing its own "did attackerFocusLeft change" comparison rather than re-deriving the
+  // decision independently. Only fired at `topLevel` (never for a Shred-continuation depth, matching
+  // `stats.hitMass`/`critMass`'s own `topLevel` gate) - `queryFocusTreeNode` is the only caller.
+  onBoostDecision?: (info: { stage: 'attackRoll' } | { stage: 'damageRoll'; flavor: 'hit' | 'crit' }, boosted: boolean) => void
 ): void {
   const initialState: FwdState = { boxes, debuffState, focusLeft, furyLeft, shieldGuardsLeft, scapegoatsLeft, pmMask, kotdOffLeft, kotdDefLeft, attackerFocusLeft, sustained };
   let current = new Map<string, { state: FwdState; probability: number }>([
@@ -1524,6 +1549,7 @@ function resolveAttackChainForward(
       if (postBoostFocusLeft !== state.attackerFocusLeft) {
         recordFocusPolicy(ctx, atk.attackerIndex ?? 0, state.debuffState, 'boostAttack', isBoughtAttack, p0, atk.label, atk.type);
       }
+      if (topLevel) onBoostDecision?.({ stage: 'attackRoll' }, postBoostFocusLeft !== state.attackerFocusLeft);
       for (const { profile: pmProfile, resultingMask } of resolvePmSplit(ctx, k, rollAtk, state.debuffState, state.pmMask, trueOriginal, state.sustained)) {
         for (const { profile: offProfile, resultingLeft: resultingOffKotdLeft } of resolveKotdOffSplit(
           ctx, k, rollAtk, state.debuffState, state.kotdOffLeft, shotsRemainingThisRow, pmProfile, trueOriginal, state.sustained
@@ -1544,6 +1570,13 @@ function resolveAttackChainForward(
               const populationMass = boostedFinalProfile.missChance + boostedFinalProfile.hitNonCritChance + boostedFinalProfile.hitCritChance;
               recordFocusPolicy(ctx, atk.attackerIndex ?? 0, state.debuffState, 'boostDamage', isBoughtAttack, p0 * populationMass, atk.label, atk.type);
             }
+            if (topLevel && onBoostDecision) {
+              const populationFlavor: 'miss' | 'hit' | 'crit' =
+                boostedFinalProfile.missChance > 0 ? 'miss' : boostedFinalProfile.hitCritChance > 0 ? 'crit' : 'hit';
+              if (populationFlavor !== 'miss') {
+                onBoostDecision({ stage: 'damageRoll', flavor: populationFlavor }, resultingAttackerFocusLeft !== postBoostFocusLeft);
+              }
+            }
             for (const outcome of applyProfile(boostedFinalProfile)) {
               const p = p0 * outcome.probability;
               if (p <= 0) continue;
@@ -1552,6 +1585,10 @@ function resolveAttackChainForward(
                 if (outcome.isCrit) stats.critMass += p;
               }
               stats.damageMass += p * outcome.damageDealt;
+              // See `onBranch`'s own doc comment: any non-top-level (Shred-continuation) iteration
+              // is only ever reached via an original top-level crit, so its own final branches still
+              // report as `'crit'`, not this iteration's own outcome.
+              const flavor: 'miss' | 'hit' | 'crit' = topLevel ? (outcome.isCrit ? 'crit' : outcome.isHit ? 'hit' : 'miss') : 'crit';
 
               const { branches, continuesChain, outcomeSustained } = resolveOneOutcome(
                 ctx, outcome, k, rollAtk, atk, state.debuffState, state.boxes, state.focusLeft, state.furyLeft,
@@ -1564,6 +1601,7 @@ function resolveAttackChainForward(
                 const pp = p * b.probability;
                 if (pp <= 0) continue;
                 if (b.destroyed) {
+                  if (!continuesChain) onBranch?.(flavor, null, true, pp, resultingAttackerFocusLeft);
                   recordDestroyed(destroyed, resultingAttackerFocusLeft, pp);
                   continue;
                 }
@@ -1574,6 +1612,7 @@ function resolveAttackChainForward(
                   attackerFocusLeft: resultingAttackerFocusLeft,
                   sustained: outcomeSustained,
                 };
+                if (!continuesChain) onBranch?.(flavor, fwd, false, pp, resultingAttackerFocusLeft);
                 const key = fwdKey(fwd);
                 const target = continuesChain ? continuing : next;
                 const existing = target.get(key);
@@ -1598,12 +1637,48 @@ function resolveAttackChainForward(
  *  attack's own forward step is typically what triggers most of that work (later steps mostly
  *  reuse what's already cached) - so progress can jump straight to a large fraction on step 1, then
  *  crawl for the rest, rather than advancing smoothly. */
-export function computeSequenceOdds(
-  attacks: SequencedAttack[],
-  target: SequenceTarget,
-  onProgress?: (fraction: number) => void,
-  options?: SequenceOptions
-): SequenceResult {
+export interface SequenceEngine {
+  ctx: SequenceContext;
+  n: number;
+  initialBoxes: number;
+  maxFocus: number;
+  maxFury: number;
+  maxShieldGuards: number;
+  maxScapegoats: number;
+  maxKotdOff: number;
+  maxKotdDef: number;
+  rowActive: boolean[];
+  injectionsByRow: Map<number, RowInjection[]>;
+  startsKnockedDown: boolean;
+  focusIndexOf: Map<number, number>;
+  initialAttackerFocus: number[];
+  getValueTableAt: ((debuffState: DebuffState, pmMask: number, kotdOffLeft: number, kotdDefLeft: number, attackerFocusLeft: number[]) => ValueTable)[];
+  shotsValueByAttack: ((
+    shotsRemaining: number,
+    debuffState: DebuffState,
+    boxes: number,
+    focusLeft: number,
+    furyLeft: number,
+    shieldGuardsLeft: number,
+    scapegoatsLeft: number,
+    pmMask: number,
+    kotdOffLeft: number,
+    kotdDefLeft: number,
+    attackerFocusLeft: number[],
+    sustained: boolean
+  ) => [number, number])[];
+  boughtAttacksValueAtByAttacker: Map<number, { valueAt: ExtendedValueLookup; stopValueAt: ExtendedValueLookup }>;
+  terminalBoughtLookups: Map<number, { valueAt: ExtendedValueLookup; stopValueAt: ExtendedValueLookup }>;
+}
+
+/**
+ * Builds every piece of the backward-induction machinery `computeSequenceOdds` needs for its own
+ * forward replay - split out from that function (pure code motion, no logic change) so a point-query
+ * API (the interactive Focus decision tree) can reuse the exact same tables/closures without
+ * re-deriving any of the scoring logic they encode. Nothing in here performs a forward walk or
+ * produces a `SequenceResult` - see `computeSequenceOdds`'s own doc comment for that half.
+ */
+export function buildSequenceEngine(attacks: SequencedAttack[], target: SequenceTarget, options?: SequenceOptions): SequenceEngine {
   const initialBoxes = target.boxes;
   const maxFocus = Math.floor(target.focusPoints ?? 0);
   const maxFury = Math.floor(target.furyPoints ?? 0);
@@ -2158,6 +2233,60 @@ export function computeSequenceOdds(
     };
   }
 
+  return {
+    ctx,
+    n,
+    initialBoxes,
+    maxFocus,
+    maxFury,
+    maxShieldGuards,
+    maxScapegoats,
+    maxKotdOff,
+    maxKotdDef,
+    rowActive,
+    injectionsByRow,
+    startsKnockedDown,
+    focusIndexOf,
+    initialAttackerFocus,
+    getValueTableAt,
+    shotsValueByAttack,
+    boughtAttacksValueAtByAttacker,
+    terminalBoughtLookups,
+  };
+}
+
+/**
+ * Runs the full sequence: backward-induction to find the true-optimal Focus/Fury/... policy (via
+ * `buildSequenceEngine`), then a forward replay of that exact policy to produce step-by-step stats,
+ * the final destroy chance, and the Focus strategy summary data.
+ */
+export function computeSequenceOdds(
+  attacks: SequencedAttack[],
+  target: SequenceTarget,
+  onProgress?: (fraction: number) => void,
+  options?: SequenceOptions
+): SequenceResult {
+  const engine = buildSequenceEngine(attacks, target, options);
+  const {
+    ctx,
+    n,
+    initialBoxes,
+    maxFocus,
+    maxFury,
+    maxShieldGuards,
+    maxScapegoats,
+    maxKotdOff,
+    maxKotdDef,
+    rowActive,
+    injectionsByRow,
+    startsKnockedDown,
+    focusIndexOf,
+    initialAttackerFocus,
+    shotsValueByAttack,
+    boughtAttacksValueAtByAttacker,
+    terminalBoughtLookups,
+  } = engine;
+
   /**
    * Forward-simulation counterpart of `buildShotsValue`: fires attack `k`'s full Rate of Fire
    * volley starting from `initialDist`, splitting each incoming state's probability mass across
@@ -2590,6 +2719,718 @@ export function computeSequenceOdds(
   });
 
   return { steps, finalDestroyChance: cumulativeDestroy, survivalDistribution, focusStrategy, postSequenceBuyingDestroyMass };
+}
+
+// --- Interactive Focus decision tree: point-query API ---
+//
+// Everything below answers ONE question at a time - "given this exact state, what does the
+// true-optimal policy recommend for the upcoming roll, and what does each possible outcome lead
+// to" - reusing `chooseAttackerAttackBoost`/`resolveAttackerDamageBoostChoice` (via
+// `resolveAttackChainForward`'s own `onBoostDecision`/`onBranch` observers, see their doc comments)
+// rather than any new scoring logic. This is deliberately NOT a full forward replay: it never sums
+// probability mass across a whole distribution the way `computeSequenceOdds`'s own forward pass
+// does - `queryFocusTreeNode` is called once per node the player actually clicks into, lazily,
+// exactly like `getValueTableAt` only builds a table the first time it's actually asked for (see
+// the module doc comment's "Lazy value tables" section).
+//
+// A Rate of Fire row's own random extra shot count (`SequencedAttack.rof`) is resolved as its own
+// `'rofRoll'` node, right at that row's own fresh entry, BEFORE any attack/damage dice - matching
+// the real tabletop rule and the module doc comment's own "Rate of Fire" section (the whole volley's
+// shot count is common knowledge the moment ROF is rolled, before the target ever gets to react to
+// shot 1). See `queryRofRoll`.
+//
+// Buying extra attacks with leftover Focus, once an attacker's own last configured row is done, is
+// its own `'buyDecision'` node (see `queryBuyDecision`) - reusing `boughtAttacksValueAtByAttacker`'s
+// `valueAt`/`stopValueAt` and the exact `[survivalValue, expectedBoxes, weaponPow]` comparison via
+// `isBetterForAttacker` that `resolveBoughtAttacksForward` itself replays, so the recommendation can
+// never drift from what the real forward pass actually does. A bought attack's own roll
+// (`queryBoughtRoll`) loops back to the SAME buy decision afterward (`pendingBuyForAttacker`) -
+// buying can repeat while Focus remains, exactly like the real policy.
+//
+// Handing a target's own unresolved rows/shots off to the NEXT target in a multi-target sequence
+// (`focus-tree.ts`, layered on top of this single-target module) only ever happens via a `'destroyed'`
+// bucket's own `destroyedAt` position - matching the tabletop rule precisely ("attacks go against
+// the first target until it's destroyed, then spill onto the next", see the module doc comment's
+// own "Multiple targets" section): a target that survives every one of its own configured rows never
+// hands anything off, regardless of how many later targets exist (`RowInjection`'s own doc comment).
+// Deliberate scope cut inherited from there: a weapon scoped EXCLUSIVELY to a later target (never
+// even aimed at an earlier one) doesn't surface in this tree at all until that later target is
+// reached some other way - the rarer "passthrough" case, not the common sequential-kill flow this
+// tree is built around.
+//
+// Deliberate v1 scope cut: a Critical Shred chain is not expanded into its own nodes - see
+// `resolveAttackChainForward`'s `onBranch` doc comment for why a shredding crit still reports as one
+// `'crit'` branch.
+
+/** One point in the tree - see `queryFocusTreeNode`. Every field is plain, structured-cloneable
+ *  data (no functions) so it can cross a Worker's `postMessage` boundary unchanged - the UI hands
+ *  a `next`/`missNext` state straight back on the next click, with no need to interpret it itself. */
+export interface RowQueryState {
+  /** Index into `attacks[]` of the row about to fire - `>= attacks.length` means every configured
+   *  row is already resolved (see the scope-cut note above). */
+  row: number;
+  /** How many of this row's own shots (including the one about to resolve) are still owed - `0`
+   *  paired with `isFirstShot: true` is a special sentinel meaning "entering `row` completely
+   *  fresh, real shot count not resolved yet" (the caller building the very first, root query
+   *  state should always use this pair) - `queryFocusTreeNode` resolves it into either a concrete
+   *  count directly (a plain `attackCount`-only row) or a `'rofRoll'` node (a row with genuine Rate
+   *  of Fire randomness) the first time such a state is actually queried. */
+  shotsRemainingThisRow: number;
+  /** True only for this row's own genuine first shot - see `withChargeBoost`'s own doc comment for
+   *  why that matters (Charge/Cavalry Charge's free boost only ever applies there). */
+  isFirstShot: boolean;
+  /** Set exactly when this state represents "attacker `pendingBuyForAttacker`'s own last configured
+   *  row just finished, and it still has Focus left" - `queryFocusTreeNode` checks this FIRST, before
+   *  `row`, and returns a `'buyDecision'` node for this attacker instead of proceeding into `row`.
+   *  `row` still holds wherever the sequence should resume once buying concludes (via `'stop'`). */
+  pendingBuyForAttacker?: number;
+  /** Set exactly when this state represents "about to resolve a bought attack with this weapon" (a
+   *  `queryBuyDecision` recommendation being followed) - `row` is unused/stale in this case; the
+   *  bought attack's own `attackerIndex` comes from `attacks[boughtWeaponRow]` itself. */
+  boughtWeaponRow?: number;
+  debuffState: DebuffState;
+  boxes: number;
+  focusLeft: number;
+  furyLeft: number;
+  shieldGuardsLeft: number;
+  scapegoatsLeft: number;
+  pmMask: number;
+  kotdOffLeft: number;
+  kotdDefLeft: number;
+  attackerFocusLeft: number[];
+  sustained: boolean;
+}
+
+/** One damage-outcome bucket within a `RowQueryHitBranch` - a CONTIGUOUS range of resulting boxes
+ *  that all lead to the exact same next recommendation (or, for `'destroyed'`, no next state at
+ *  all) - see `queryFocusTreeNode`'s own doc comment for why buckets, not one branch per exact
+ *  damage value or a single blended average. */
+export interface RowQueryBucket {
+  boxesRange: [number, number] | 'destroyed';
+  /** Conditional on this hit/crit flavor already having happened. */
+  probability: number;
+  next: RowQueryState | null;
+  /** Only set when `boxesRange === 'destroyed'`: the exact `(row, shotsRemaining)` position a LATER
+   *  multi-target target would resume at if this target died here, plus this attacker's own
+   *  leftover Focus at that moment (mirroring `RowInjection`'s own doc comment) - `focus-tree.ts`
+   *  uses this to redirect into the next target instead of treating `'destroyed'` as a dead end,
+   *  whenever one exists. Ignored by a genuinely single-target caller. */
+  destroyedAt?: { row: number; shotsRemaining: number; attackerFocusLeft: number[] };
+}
+
+export interface RowQueryHitBranch {
+  flavor: 'hit' | 'crit';
+  /** Conditional on this roll happening at all (i.e. reaching this `RowQueryResult`). */
+  probability: number;
+  /** True-optimal recommendation for THIS flavor's own damage roll - decided once, before the
+   *  damage dice are rolled, so it applies to every bucket below uniformly. */
+  boostDamageRoll: boolean;
+  buckets: RowQueryBucket[];
+}
+
+/** One possible total shot count from a Rate of Fire row's own volley - see `queryRofRoll`. */
+export interface RowQueryRofBranch {
+  count: number;
+  probability: number;
+  next: RowQueryState;
+}
+
+export type RowQueryResult =
+  | {
+      kind: 'roll';
+      row: number;
+      attackerIndex: number;
+      weaponLabel: string;
+      weaponType: AttackType;
+      /** False whenever this row's own attacker has no Focus configured at all - the UI uses this
+       *  to skip showing boost annotations for a row that was never a real decision. */
+      hasFocus: boolean;
+      boostAttackRoll: boolean;
+      missChance: number;
+      missNext: RowQueryState;
+      /** Only flavors with nonzero probability - a guaranteed-hit weapon's `'hit'`/`'crit'` split
+       *  never includes an impossible flavor at all, rather than a zero-probability placeholder. */
+      hitBranches: RowQueryHitBranch[];
+    }
+  | {
+      /** This row's own Rate of Fire roll - see the module doc comment above. Always exactly one
+       *  branch per DISTINCT possible total shot count (`rofOutcomes`), e.g. 3 for a `'d3'` weapon,
+       *  up to 5 for `'2d3'` - never one branch per die face, matching `rofOutcomes`'s own already-
+       *  collapsed distribution. */
+      kind: 'rofRoll';
+      row: number;
+      attackerIndex: number;
+      weaponLabel: string;
+      weaponType: AttackType;
+      branches: RowQueryRofBranch[];
+    }
+  | {
+      /** Attacker `attackerIndex`'s own "buy another attack, or stop?" decision, right after its
+       *  own last configured row - see the module doc comment above and `queryBuyDecision`. Not an
+       *  interactive CHOICE for the player (the true-optimal policy already picked one side) - the
+       *  UI just shows the recommendation and a single "continue" click into `next`. */
+      kind: 'buyDecision';
+      attackerIndex: number;
+      /** This attacker's own remaining Focus at the moment of this decision. */
+      focusLeft: number;
+      recommendation: { weaponLabel: string; weaponType: AttackType } | 'stop';
+      next: RowQueryState;
+    }
+  | {
+      /** A non-Focus prefix's own randomness genuinely changed what happens next - see
+       *  `resolveNonFocusPrefix`'s own doc comment for why this is rare (most non-Focus rows are
+       *  small next to the target's own box count, so every reachable path agrees on the next
+       *  recommendation and this node is skipped entirely). Buckets exactly like a hit/crit
+       *  branch's own damage buckets - grouped by resulting boxes, never by raw hit/miss/crit. */
+      kind: 'priorOutcomeSplit';
+      buckets: RowQueryBucket[];
+    }
+  | {
+      /** Reached via a non-Focus prefix whose OWN randomness certainly destroys the target before
+       *  any further Focus decision could ever come up - `destroyedAt` mirrors `RowQueryBucket`'s
+       *  own field, letting a multi-target caller (`focus-tree.ts`) still redirect into the next
+       *  target correctly, exactly as if this had surfaced as an ordinary bucket. */
+      kind: 'destroyed';
+      destroyedAt: { row: number; shotsRemaining: number; attackerFocusLeft: number[] };
+    }
+  | { kind: 'endOfRows' };
+
+function rowQueryStateKey(state: RowQueryState): string {
+  return `${state.pendingBuyForAttacker ?? ''}|${state.boughtWeaponRow ?? ''}|${state.row}|${state.shotsRemainingThisRow}|${state.isFirstShot}|${debuffKey(state.debuffState)}|${state.boxes}|${state.focusLeft}|${state.furyLeft}|${state.shieldGuardsLeft}|${state.scapegoatsLeft}|${state.pmMask}|${state.kotdOffLeft}|${state.kotdDefLeft}|${state.attackerFocusLeft.join(',')}|${state.sustained}`;
+}
+
+/** A shallow summary of a `RowQueryResult`'s own DECISION fields, ignoring its own `buckets`/
+ *  `missNext` (i.e. ignoring everything further downstream) - used by `bucketHitOutcomes` to decide
+ *  whether two different damage values lead to a meaningfully different next recommendation, without
+ *  needing their full downstream trees to already match exactly (which would fragment buckets far
+ *  more than the recommendation itself actually changes). */
+function rowQuerySignature(result: RowQueryResult): string {
+  if (result.kind === 'endOfRows') return 'endOfRows';
+  if (result.kind === 'destroyed') return 'destroyed';
+  if (result.kind === 'rofRoll') return `rofRoll|${result.row}`;
+  if (result.kind === 'buyDecision') return `buyDecision|${result.attackerIndex}|${result.recommendation === 'stop' ? 'stop' : result.recommendation.weaponLabel}`;
+  // A `priorOutcomeSplit` is already the "genuine disagreement" fallback one level down - treated as
+  // always its own distinct signature (never silently merged into a sibling) rather than trying to
+  // compare two splits' own nested buckets for equivalence.
+  if (result.kind === 'priorOutcomeSplit') return `priorOutcomeSplit|${JSON.stringify(result.buckets.map((b) => [b.boxesRange, b.next?.row, b.next?.boxes]))}`;
+  return `roll|${result.row}|${result.boostAttackRoll}|${result.hitBranches.map((b) => `${b.flavor}:${b.boostDamageRoll}`).join(',')}`;
+}
+
+/** Groups a hit/crit flavor's own finitely-many damage outcomes into buckets by resulting
+ *  recommendation - see `RowQueryBucket`'s own doc comment. `outcomes` must already be sorted by
+ *  `fwd.boxes` ascending (equivalently, damage descending) so equal-signature runs are contiguous.
+ *  `downstreamRow`/`downstreamShotsRemaining` are the SAME pair the roll itself was resolved with -
+ *  attached to the `'destroyed'` bucket (if any) as `destroyedAt`, since every destroyed outcome
+ *  here shares the identical position regardless of which exact damage value caused it. */
+function bucketHitOutcomes(
+  engine: SequenceEngine,
+  attacks: SequencedAttack[],
+  outcomes: { fwd: FwdState | null; destroyed: boolean; probability: number; resultingAttackerFocusLeft: number[] }[],
+  toNextState: (fwd: FwdState) => RowQueryState,
+  cache: Map<string, RowQueryResult>,
+  downstreamRow: number,
+  downstreamShotsRemaining: number
+): RowQueryBucket[] {
+  const destroyedOutcomes = outcomes.filter((o) => o.destroyed);
+  const destroyedProbability = destroyedOutcomes.reduce((sum, o) => sum + o.probability, 0);
+  const survivors = outcomes
+    .filter((o): o is { fwd: FwdState; destroyed: boolean; probability: number; resultingAttackerFocusLeft: number[] } => !o.destroyed && o.fwd !== null)
+    .map((o) => ({ fwd: o.fwd, probability: o.probability }))
+    .sort((a, b) => a.fwd.boxes - b.fwd.boxes);
+
+  const buckets: RowQueryBucket[] = [];
+  let current: { min: number; max: number; probability: number; signature: string; next: RowQueryState } | null = null;
+  for (const { fwd, probability } of survivors) {
+    const nextState = toNextState(fwd);
+    const signature = rowQuerySignature(queryFocusTreeNode(engine, attacks, nextState, cache));
+    if (current && current.signature === signature) {
+      current.max = fwd.boxes;
+      current.probability += probability;
+    } else {
+      if (current) buckets.push({ boxesRange: [current.min, current.max], probability: current.probability, next: current.next });
+      current = { min: fwd.boxes, max: fwd.boxes, probability, signature, next: nextState };
+    }
+  }
+  if (current) buckets.push({ boxesRange: [current.min, current.max], probability: current.probability, next: current.next });
+  if (destroyedProbability > 0) {
+    // Attack-roll boost is decided once per roll, damage-roll boost once per flavor - every entry
+    // here (already filtered to one flavor by the caller) shares the identical resulting Focus, so
+    // the first one is representative of all of them.
+    buckets.push({
+      boxesRange: 'destroyed',
+      probability: destroyedProbability,
+      next: null,
+      destroyedAt: { row: downstreamRow, shotsRemaining: downstreamShotsRemaining, attackerFocusLeft: destroyedOutcomes[0].resultingAttackerFocusLeft },
+    });
+  }
+  return buckets;
+}
+
+/**
+ * The interactive Focus decision tree's own entry point: given a `SequenceEngine` (`buildSequenceEngine`)
+ * and a single concrete state, returns the true-optimal policy's recommendation for the upcoming
+ * roll and the states each possible outcome leads to - see this section's own module-level doc
+ * comment for the full design and current scope cuts. `cache` is optional (a fresh one is created
+ * when omitted) but should be REUSED across every call belonging to one top-level query session
+ * (e.g. one Worker instance's lifetime) - `bucketHitOutcomes` recurses into this function once per
+ * distinct damage value to compute bucket boundaries, and without memoization that recursion is
+ * exponential in tree depth; with it, total work is bounded by the same (boxes x resources) state
+ * space `getValueTableAt` already covers, since the underlying value tables are already built.
+ */
+/** True when `atk` has at least one effect that behaves differently on a critical hit than on a
+ *  plain hit - as opposed to EVERY attack always having a structurally nonzero chance to crit
+ *  regardless of whether that distinction means anything for it. `EffectTrigger`'s own `'hit'` value
+ *  applies uniformly to both a plain hit and a crit (a crit is also a hit) - only `'crit'` is
+ *  actually crit-SPECIFIC (see `attack-model.ts`'s own `EffectTrigger` doc comment). Used by
+ *  `resolveRollOutcomes` to decide whether the interactive Focus decision tree's own roll node needs
+ *  a separate 'crit' branch at all, or whether showing one would just be noise (same damage
+ *  distribution, same recommendation, same everything a plain hit already has). */
+function hasCriticalEffect(atk: SequencedAttack): boolean {
+  return (
+    !!atk.criticalShred ||
+    !!atk.effects?.brutalDamageDice ||
+    atk.effects?.armorPiercing === 'crit' ||
+    atk.effects?.decapitation === 'crit' ||
+    atk.sustainedAttack === 'crit' ||
+    !!atk.statEffects?.some((e) => e.trigger === 'crit')
+  );
+}
+
+/** One row's own raw outcomes from a single call to `resolveAttackChainForward`, before any of it
+ *  turns into a displayable `RowQueryResult` - shared by `resolveRollOutcomes` (which turns this
+ *  into a visible `'roll'` node) and `resolveNonFocusPrefix` (which needs the SAME raw outcomes but
+ *  never builds a node for them at all, since there's no Focus decision to show). Kept as one
+ *  function so both paths can never drift on how a roll's own outcomes/boost decisions are computed
+ *  or how a not-`hasCriticalEffect` row's crit branch gets folded into hit. */
+function collectRowOutcomes(
+  engine: SequenceEngine,
+  k: number,
+  atk: SequencedAttack,
+  isBoughtAttack: boolean,
+  isFirstShot: boolean,
+  state: RowQueryState,
+  shotsRemainingThisRow: number,
+  outerValueAt: ExtendedValueLookup,
+  downstreamRow: number,
+  downstreamShotsRemaining: number
+): {
+  boostAttackRoll: boolean;
+  boostDamageRoll: Partial<Record<'hit' | 'crit', boolean>>;
+  outcomes: { flavor: 'miss' | 'hit' | 'crit'; fwd: FwdState | null; destroyed: boolean; probability: number; resultingAttackerFocusLeft: number[] }[];
+} {
+  // Whether this row has ANY effect that behaves differently on a critical hit than on a plain hit
+  // (see `hasCriticalEffect`'s own doc comment) - every attack always has a structurally nonzero
+  // chance to crit, but a separate 'crit' branch in the tree is only meaningful information when
+  // something actually depends on it. When it doesn't, every 'crit' outcome/boost-decision below is
+  // folded into 'hit' as it's collected, rather than reported as its own (redundant) branch.
+  const critMatters = hasCriticalEffect(atk);
+  let boostAttackRoll = false;
+  const boostDamageRoll: Partial<Record<'hit' | 'crit', boolean>> = {};
+  const outcomes: { flavor: 'miss' | 'hit' | 'crit'; fwd: FwdState | null; destroyed: boolean; probability: number; resultingAttackerFocusLeft: number[] }[] = [];
+
+  resolveAttackChainForward(
+    engine.ctx, k, atk, isBoughtAttack, isFirstShot, state.debuffState, state.boxes, state.focusLeft, state.furyLeft,
+    state.shieldGuardsLeft, state.scapegoatsLeft, state.pmMask, state.kotdOffLeft, state.kotdDefLeft, state.attackerFocusLeft,
+    shotsRemainingThisRow, state.sustained, 1, outerValueAt, new Map(),
+    { hitMass: 0, critMass: 0, damageMass: 0, occursMass: 0 },
+    new Map(), { mass: 0, byFocus: new Map() },
+    downstreamRow, downstreamShotsRemaining,
+    (flavor, fwd, destroyed, probability, resultingAttackerFocusLeft) =>
+      outcomes.push({ flavor: flavor === 'crit' && !critMatters ? 'hit' : flavor, fwd, destroyed, probability, resultingAttackerFocusLeft }),
+    (info, boosted) => {
+      if (info.stage === 'attackRoll') boostAttackRoll = boosted;
+      else boostDamageRoll[info.flavor === 'crit' && !critMatters ? 'hit' : info.flavor] = boosted;
+    }
+  );
+
+  return { boostAttackRoll, boostDamageRoll, outcomes };
+}
+
+/** Shared by every "resolve one roll and report its outcomes" path (a configured row's own shot, or
+ *  a bought attack's singleton roll) - calls `collectRowOutcomes` once, then builds the `'roll'`-
+ *  shaped `RowQueryResult` from it, including `bucketHitOutcomes`'s own recursive bucketing. Kept as
+ *  one function so the two call sites (`queryFocusTreeNode`, `queryBoughtRoll`) can never drift on
+ *  how a roll's outcomes turn into buckets - only how `k`/`shotsRemainingThisRow`/`outerValueAt`/
+ *  `downstreamRow` are computed differs between them. */
+function resolveRollOutcomes(
+  engine: SequenceEngine,
+  attacks: SequencedAttack[],
+  k: number,
+  atk: SequencedAttack,
+  isBoughtAttack: boolean,
+  isFirstShot: boolean,
+  state: RowQueryState,
+  shotsRemainingThisRow: number,
+  outerValueAt: ExtendedValueLookup,
+  downstreamRow: number,
+  downstreamShotsRemaining: number,
+  toNextState: (fwd: FwdState) => RowQueryState,
+  cache: Map<string, RowQueryResult>
+): RowQueryResult {
+  const { boostAttackRoll, boostDamageRoll, outcomes } = collectRowOutcomes(
+    engine, k, atk, isBoughtAttack, isFirstShot, state, shotsRemainingThisRow, outerValueAt, downstreamRow, downstreamShotsRemaining
+  );
+
+  const missOutcome = outcomes.find((o) => o.flavor === 'miss');
+  const missNext = missOutcome?.fwd ? toNextState(missOutcome.fwd) : toNextState({ ...state, sustained: state.sustained });
+  const missChance = missOutcome?.probability ?? 0;
+
+  const hitBranches: RowQueryHitBranch[] = (['hit', 'crit'] as const)
+    .map((flavor) => {
+      const flavorOutcomes = outcomes.filter((o) => o.flavor === flavor);
+      const probability = flavorOutcomes.reduce((sum, o) => sum + o.probability, 0);
+      return {
+        flavor,
+        probability,
+        boostDamageRoll: boostDamageRoll[flavor] ?? false,
+        buckets: probability > 0 ? bucketHitOutcomes(engine, attacks, flavorOutcomes, toNextState, cache, downstreamRow, downstreamShotsRemaining) : [],
+      };
+    })
+    .filter((b) => b.probability > 0);
+
+  return {
+    kind: 'roll',
+    row: k,
+    attackerIndex: atk.attackerIndex ?? 0,
+    weaponLabel: atk.label,
+    weaponType: atk.type,
+    hasFocus: engine.focusIndexOf.has(atk.attackerIndex ?? 0),
+    boostAttackRoll,
+    missChance,
+    missNext,
+    hitBranches,
+  };
+}
+
+/**
+ * Silently resolves EVERY row belonging to an attacker with no Focus configured - there's no boost
+ * or buy decision to show at any of them, so instead of a visible `'roll'` node per row (forcing the
+ * player to click through hit/miss/crit that changes nothing they can act on), this fully resolves
+ * the row (its own Rate of Fire roll and every one of its shots, merging identical resulting states
+ * exactly like the real forward pass's own distribution-tracking does - see the module doc comment's
+ * "Performance note") and recurses into `queryFocusTreeNode` for whatever comes after, for EACH
+ * distinct resulting state.
+ *
+ * "What matters is the state of the target when the player has to make a choice" - so the results of
+ * those recursive calls are grouped by `rowQuerySignature` (the same recommendation-agreement check
+ * `bucketHitOutcomes` already uses one level down): when every reachable path through this row (and
+ * any FURTHER non-Focus rows it leads into - the recursion naturally keeps going transparently)
+ * agrees on what happens next, that ONE shared result is returned directly, as if this row never
+ * existed at all. Only when the row's own randomness genuinely changes the next recommendation (a
+ * rare case - most non-Focus rows are small next to the target's own box count) does this fall back
+ * to a `'priorOutcomeSplit'` node, bucketed by resulting boxes exactly like any other damage bucket -
+ * never raw hit/miss/crit buttons for a row nobody can act on.
+ */
+function resolveNonFocusPrefix(engine: SequenceEngine, attacks: SequencedAttack[], state: RowQueryState, cache: Map<string, RowQueryResult>): RowQueryResult {
+  const k = state.row;
+  const atk = attacks[k];
+
+  let stillInRowK = new Map<string, { state: RowQueryState; probability: number }>();
+  if (state.isFirstShot && state.shotsRemainingThisRow === 0) {
+    for (const { count, probability } of rofOutcomes(atk)) {
+      const s: RowQueryState = { ...state, shotsRemainingThisRow: count };
+      const key = rowQueryStateKey(s);
+      const existing = stillInRowK.get(key);
+      if (existing) existing.probability += probability;
+      else stillInRowK.set(key, { state: s, probability });
+    }
+  } else {
+    stillInRowK.set(rowQueryStateKey(state), { state, probability: 1 });
+  }
+
+  const advancedPastRowK = new Map<string, { state: RowQueryState; probability: number }>();
+  let destroyedProbability = 0;
+  let destroyedAt: { row: number; shotsRemaining: number; attackerFocusLeft: number[] } | undefined;
+
+  while (stillInRowK.size > 0) {
+    const nextInRowK = new Map<string, { state: RowQueryState; probability: number }>();
+    for (const { state: s, probability: p } of stillInRowK.values()) {
+      if (p <= 0) continue;
+      const downstreamShotsRemaining = s.shotsRemainingThisRow - 1;
+      const downstreamRow = downstreamShotsRemaining === 0 ? k + 1 : k;
+      const shotsValue = engine.shotsValueByAttack[k];
+      const outerValueAt: ExtendedValueLookup = (b, d, f, fu, sg, sc, m, o, dk, afl, sus) =>
+        shotsValue(downstreamShotsRemaining, d, b, f, fu, sg, sc, m, o, dk, afl, sus);
+      const { outcomes } = collectRowOutcomes(engine, k, atk, false, s.isFirstShot, s, s.shotsRemainingThisRow, outerValueAt, downstreamRow, downstreamShotsRemaining);
+
+      for (const o of outcomes) {
+        const pp = p * o.probability;
+        if (pp <= 0) continue;
+        if (o.destroyed) {
+          destroyedProbability += pp;
+          destroyedAt ??= { row: downstreamRow, shotsRemaining: downstreamShotsRemaining, attackerFocusLeft: o.resultingAttackerFocusLeft };
+          continue;
+        }
+        const fwd = o.fwd!;
+        const nextState: RowQueryState = {
+          row: downstreamRow,
+          shotsRemainingThisRow: downstreamShotsRemaining,
+          isFirstShot: downstreamShotsRemaining === 0,
+          debuffState: fwd.debuffState,
+          boxes: fwd.boxes,
+          focusLeft: fwd.focusLeft,
+          furyLeft: fwd.furyLeft,
+          shieldGuardsLeft: fwd.shieldGuardsLeft,
+          scapegoatsLeft: fwd.scapegoatsLeft,
+          pmMask: fwd.pmMask,
+          kotdOffLeft: fwd.kotdOffLeft,
+          kotdDefLeft: fwd.kotdDefLeft,
+          attackerFocusLeft: fwd.attackerFocusLeft,
+          sustained: fwd.sustained,
+        };
+        // A branch with a shorter Rate of Fire count than another finishes this row (`downstreamRow
+        // !== k`) sooner - it must stop looping over row k's own shots immediately rather than
+        // being resolved again on a later iteration meant for the still-mid-volley branches.
+        const bucket = downstreamRow === k ? nextInRowK : advancedPastRowK;
+        const key = rowQueryStateKey(nextState);
+        const existing = bucket.get(key);
+        if (existing) existing.probability += pp;
+        else bucket.set(key, { state: nextState, probability: pp });
+      }
+    }
+    stillInRowK = nextInRowK;
+  }
+
+  const groups = new Map<string, { result: RowQueryResult; probability: number; minBoxes: number; maxBoxes: number; sampleNext: RowQueryState }>();
+  for (const { state: s, probability } of advancedPastRowK.values()) {
+    if (probability <= 0) continue;
+    const result = queryFocusTreeNode(engine, attacks, s, cache);
+    const signature = rowQuerySignature(result);
+    const group = groups.get(signature);
+    if (group) {
+      group.probability += probability;
+      group.minBoxes = Math.min(group.minBoxes, s.boxes);
+      group.maxBoxes = Math.max(group.maxBoxes, s.boxes);
+    } else {
+      groups.set(signature, { result, probability, minBoxes: s.boxes, maxBoxes: s.boxes, sampleNext: s });
+    }
+  }
+
+  const totalGroups = groups.size + (destroyedProbability > 0 ? 1 : 0);
+  if (totalGroups <= 1) {
+    if (destroyedProbability > 0) return { kind: 'destroyed', destroyedAt: destroyedAt! };
+    return [...groups.values()][0].result;
+  }
+
+  const buckets: RowQueryBucket[] = [...groups.values()]
+    .sort((a, b) => a.minBoxes - b.minBoxes)
+    .map((g) => ({ boxesRange: [g.minBoxes, g.maxBoxes] as [number, number], probability: g.probability, next: g.sampleNext }));
+  if (destroyedProbability > 0) {
+    buckets.push({ boxesRange: 'destroyed', probability: destroyedProbability, next: null, destroyedAt });
+  }
+  return { kind: 'priorOutcomeSplit', buckets };
+}
+
+/** Attacker `attackerIndex`'s own "buy another attack, or stop?" decision - a direct point-query
+ *  mirror of `resolveBoughtAttacksForward`'s own per-state loop body (see that function's doc
+ *  comment), reusing the EXACT SAME `[survivalValue, expectedBoxes, weaponPow]` comparison via
+ *  `isBetterForAttacker`, `attackChainValue`, and `withAttackerFocusValue` so this can never
+ *  recommend something the real forward pass wouldn't. Only resolves ONE buy (not the whole
+ *  remaining ladder) - `queryBoughtRoll`'s own `toNextState` loops back here afterward, so the
+ *  player clicks through repeated buys one at a time, same as every other roll. */
+function queryBuyDecision(engine: SequenceEngine, attacks: SequencedAttack[], state: RowQueryState, attackerIndex: number, cache: Map<string, RowQueryResult>): RowQueryResult {
+  const { ctx } = engine;
+  const slot = ctx.focusIndexOf.get(attackerIndex);
+  const lookups = engine.boughtAttacksValueAtByAttacker.get(attackerIndex);
+  const resumeState: RowQueryState = { ...state, pendingBuyForAttacker: undefined };
+
+  if (slot === undefined || !lookups || state.attackerFocusLeft[slot] <= 0) {
+    // Nothing to buy here (no melee/reloadable-ranged candidate weapon ever got a ladder built for
+    // this attacker, or its own Focus is already spent) - resume wherever the sequence was headed.
+    return queryFocusTreeNode(engine, attacks, resumeState, cache);
+  }
+
+  const candidateWeapons = (ctx.attackIndicesByAttacker.get(attackerIndex) ?? []).filter((w) => {
+    const a = attacks[w];
+    return a.type === 'melee' || (a.type === 'ranged' && (a.reload ?? 0) > 0);
+  });
+  const ownRows = ctx.attackIndicesByAttacker.get(attackerIndex) ?? [];
+  const downstreamRow = (ownRows.length > 0 ? Math.max(...ownRows) : -1) + 1;
+
+  const stopValue = lookups.stopValueAt(
+    state.boxes, state.debuffState, state.focusLeft, state.furyLeft, state.shieldGuardsLeft, state.scapegoatsLeft,
+    state.pmMask, state.kotdOffLeft, state.kotdDefLeft, state.attackerFocusLeft, state.sustained
+  );
+  let bestWeapon = -1;
+  let bestBoxes = stopValue[1];
+  let bestAdjusted = withAttackerFocusValue(ctx, stopValue[0], downstreamRow, 0, state.attackerFocusLeft);
+  let bestSpentFocusLeft: number[] | undefined;
+
+  for (const w of candidateWeapons) {
+    const reloadSlot = ctx.reloadIndexOf.get(w);
+    if (reloadSlot !== undefined && state.attackerFocusLeft[reloadSlot] <= 0) continue;
+    const spentFocusLeft = state.attackerFocusLeft.slice();
+    spentFocusLeft[slot] -= 1;
+    if (reloadSlot !== undefined) spentFocusLeft[reloadSlot] -= 1;
+    const value = attackChainValue(
+      ctx, w, attacks[w], attacks[w], state.debuffState, state.boxes, state.focusLeft, state.furyLeft, state.shieldGuardsLeft, state.scapegoatsLeft,
+      state.pmMask, state.kotdOffLeft, state.kotdDefLeft, spentFocusLeft, 0, false, MAX_SHRED_DEPTH, lookups.valueAt, new Map(),
+      downstreamRow, 0
+    );
+    const adjustedValue = withAttackerFocusValue(ctx, value[0], downstreamRow, 0, spentFocusLeft);
+    const isBetter = isBetterForAttacker(
+      [adjustedValue, value[1], attacks[w].pow],
+      [bestAdjusted, bestBoxes, bestWeapon === -1 ? -Infinity : attacks[bestWeapon].pow]
+    );
+    if (isBetter) {
+      bestAdjusted = adjustedValue;
+      bestBoxes = value[1];
+      bestWeapon = w;
+      bestSpentFocusLeft = spentFocusLeft;
+    }
+  }
+
+  if (bestWeapon === -1) {
+    return { kind: 'buyDecision', attackerIndex, focusLeft: state.attackerFocusLeft[slot], recommendation: 'stop', next: resumeState };
+  }
+  const boughtNext: RowQueryState = { ...state, attackerFocusLeft: bestSpentFocusLeft!, pendingBuyForAttacker: undefined, boughtWeaponRow: bestWeapon };
+  return {
+    kind: 'buyDecision',
+    attackerIndex,
+    focusLeft: state.attackerFocusLeft[slot],
+    recommendation: { weaponLabel: attacks[bestWeapon].label, weaponType: attacks[bestWeapon].type },
+    next: boughtNext,
+  };
+}
+
+/** Resolves one bought attack's own roll (`state.boughtWeaponRow`) - always a standalone singleton,
+ *  never part of a Rate of Fire volley (mirrors `buildBoughtAttacksValue`'s own doc comment) - using
+ *  the SAME `boughtAttacksValueAtByAttacker` ladder `queryBuyDecision` compared candidates against
+ *  as this roll's own `outerValueAt`, so further buying after this one is valued consistently.
+ *  Afterward, `toNextState` routes back to `pendingBuyForAttacker` - buying can repeat while Focus
+ *  remains, exactly like the real policy. */
+function queryBoughtRoll(engine: SequenceEngine, attacks: SequencedAttack[], state: RowQueryState, weaponRow: number, cache: Map<string, RowQueryResult>): RowQueryResult {
+  const { ctx } = engine;
+  const atk = attacks[weaponRow];
+  const attackerIndex = atk.attackerIndex ?? 0;
+  const lookups = engine.boughtAttacksValueAtByAttacker.get(attackerIndex)!;
+  const ownRows = ctx.attackIndicesByAttacker.get(attackerIndex) ?? [];
+  const downstreamRow = (ownRows.length > 0 ? Math.max(...ownRows) : -1) + 1;
+
+  const toNextState = (fwd: FwdState): RowQueryState => ({
+    row: state.row,
+    shotsRemainingThisRow: 0,
+    isFirstShot: false,
+    pendingBuyForAttacker: attackerIndex,
+    debuffState: fwd.debuffState,
+    boxes: fwd.boxes,
+    focusLeft: fwd.focusLeft,
+    furyLeft: fwd.furyLeft,
+    shieldGuardsLeft: fwd.shieldGuardsLeft,
+    scapegoatsLeft: fwd.scapegoatsLeft,
+    pmMask: fwd.pmMask,
+    kotdOffLeft: fwd.kotdOffLeft,
+    kotdDefLeft: fwd.kotdDefLeft,
+    attackerFocusLeft: fwd.attackerFocusLeft,
+    sustained: fwd.sustained,
+  });
+
+  return resolveRollOutcomes(engine, attacks, weaponRow, atk, true, false, state, 0, lookups.valueAt, downstreamRow, 0, toNextState, cache);
+}
+
+export function queryFocusTreeNode(
+  engine: SequenceEngine,
+  attacks: SequencedAttack[],
+  state: RowQueryState,
+  cache: Map<string, RowQueryResult> = new Map()
+): RowQueryResult {
+  const key = rowQueryStateKey(state);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  // Placeholder while `queryFocusTreeNode` itself is mid-computation, in case a pathological cycle
+  // ever occurred (it shouldn't - boxes only ever decreases or the row only ever advances) - avoids
+  // infinite recursion turning into a stack overflow with no diagnostic.
+  cache.set(key, { kind: 'endOfRows' });
+
+  if (state.pendingBuyForAttacker !== undefined) {
+    const result = queryBuyDecision(engine, attacks, state, state.pendingBuyForAttacker, cache);
+    cache.set(key, result);
+    return result;
+  }
+  if (state.boughtWeaponRow !== undefined) {
+    const result = queryBoughtRoll(engine, attacks, state, state.boughtWeaponRow, cache);
+    cache.set(key, result);
+    return result;
+  }
+
+  let k = state.row;
+  while (k < engine.n && !engine.rowActive[k]) k++;
+  if (k >= engine.n) {
+    const result: RowQueryResult = { kind: 'endOfRows' };
+    cache.set(key, result);
+    return result;
+  }
+
+  const atk = attacks[k];
+  const attackerIndex = atk.attackerIndex ?? 0;
+
+  if (!engine.focusIndexOf.has(attackerIndex)) {
+    // This row's own attacker has no Focus configured at all - there's no boost/buy decision to
+    // show here or at any row it leads into, so resolve it (and any further non-Focus rows)
+    // silently instead - see `resolveNonFocusPrefix`'s own doc comment.
+    const result = resolveNonFocusPrefix(engine, attacks, { ...state, row: k }, cache);
+    cache.set(key, result);
+    return result;
+  }
+
+  // Entering `row` completely fresh (see `RowQueryState.shotsRemainingThisRow`'s own doc comment) -
+  // resolve its real shot count before anything else, since Rate of Fire's own extra shots are
+  // decided by a single roll BEFORE any attack/damage dice (see the module doc comment above).
+  // `rofOutcomes` already collapses to one certain outcome for a plain `attackCount`-only row, so
+  // only a genuine multi-outcome distribution surfaces as its own `'rofRoll'` node.
+  if (state.isFirstShot && state.shotsRemainingThisRow === 0) {
+    const dist = rofOutcomes(atk);
+    if (dist.length > 1) {
+      const branches: RowQueryRofBranch[] = dist.map(({ count, probability }) => ({
+        count,
+        probability,
+        next: { ...state, shotsRemainingThisRow: count },
+      }));
+      const result: RowQueryResult = { kind: 'rofRoll', row: k, attackerIndex, weaponLabel: atk.label, weaponType: atk.type, branches };
+      cache.set(key, result);
+      return result;
+    }
+    state = { ...state, shotsRemainingThisRow: dist[0].count };
+  }
+
+  const shotsValue = engine.shotsValueByAttack[k];
+  const downstreamShotsRemaining = state.shotsRemainingThisRow - 1;
+  const downstreamRow = downstreamShotsRemaining === 0 ? k + 1 : k;
+  const outerValueAt: ExtendedValueLookup = (b, d, f, fu, sg, sc, m, o, dk, afl, sus) =>
+    shotsValue(downstreamShotsRemaining, d, b, f, fu, sg, sc, m, o, dk, afl, sus);
+
+  const toNextState = (fwd: FwdState): RowQueryState => {
+    const base: RowQueryState = {
+      row: downstreamRow,
+      // `0` here is exactly the "fresh, unresolved" sentinel this function's own top checks for -
+      // a genuine mid-row continuation always has `downstreamShotsRemaining > 0` instead.
+      shotsRemainingThisRow: downstreamShotsRemaining,
+      isFirstShot: downstreamShotsRemaining === 0,
+      debuffState: fwd.debuffState,
+      boxes: fwd.boxes,
+      focusLeft: fwd.focusLeft,
+      furyLeft: fwd.furyLeft,
+      shieldGuardsLeft: fwd.shieldGuardsLeft,
+      scapegoatsLeft: fwd.scapegoatsLeft,
+      pmMask: fwd.pmMask,
+      kotdOffLeft: fwd.kotdOffLeft,
+      kotdDefLeft: fwd.kotdDefLeft,
+      attackerFocusLeft: fwd.attackerFocusLeft,
+      sustained: fwd.sustained,
+    };
+    // This row was attacker `attackerIndex`'s own last configured (active) row for this target, and
+    // it still has Focus left - defer into a buy decision before whatever comes next (see the module
+    // doc comment above and `queryBuyDecision`), exactly where the backward pass's own
+    // `isLastAttackOfAttackerForFocus` boundary sits.
+    if (downstreamShotsRemaining === 0 && engine.focusIndexOf.has(attackerIndex) && isLastAttackOfAttackerForFocus(engine.ctx, k, atk) && fwd.attackerFocusLeft[engine.focusIndexOf.get(attackerIndex)!] > 0) {
+      return { ...base, pendingBuyForAttacker: attackerIndex };
+    }
+    return base;
+  };
+
+  const result = resolveRollOutcomes(engine, attacks, k, atk, false, state.isFirstShot, state, state.shotsRemainingThisRow, outerValueAt, downstreamRow, downstreamShotsRemaining, toNextState, cache);
+  cache.set(key, result);
+  return result;
 }
 
 /** How much of a situation/phase bucket's own strongest action's mass (across EVERY weapon, not

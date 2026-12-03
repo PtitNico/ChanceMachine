@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, ViewChild, computed, input, signal } from '@angular/core';
+import { SequencedAttack, SequenceTarget } from '../../engine/sequence';
 import { DialogShell } from '../dialog-shell/dialog-shell';
 import { pct } from '../format.util';
+import { FocusDecisionTree } from './focus-decision-tree/focus-decision-tree';
 import { DamagePoint, FocusStrategyBlock, ShotRow } from './details-dialog.model';
 
 /** "Normal" (internally `'exact'` - the UI label reads better as the OPPOSITE of "At least" than
@@ -19,7 +21,7 @@ export type DistributionMode = 'exact' | 'atLeast';
 @Component({
   selector: 'app-details-dialog',
   standalone: true,
-  imports: [DialogShell],
+  imports: [DialogShell, FocusDecisionTree],
   templateUrl: './details-dialog.html',
   styleUrls: ['./details-dialog.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -35,6 +37,13 @@ export class DetailsDialog {
    *  whole sequence - see odds-calculator.ts's own doc comment) rather than per-target like
    *  everything else in this dialog. Empty whenever no attacker has Focus active. */
   readonly focusStrategyBlocks = input.required<FocusStrategyBlock[]>();
+  /** Only needed to feed `FocusDecisionTree` (the interactive tree rendered below the summary
+   *  above) - unlike every other input here, these are the RAW engine inputs, not
+   *  already-summarized display data, since the tree runs its own point queries against them in a
+   *  dedicated worker rather than reading anything out of `focusStrategyBlocks`. */
+  readonly attacks = input.required<SequencedAttack[]>();
+  readonly targets = input.required<SequenceTarget[]>();
+  readonly attackerNames = input.required<string[]>();
 
   protected readonly pct = pct;
   protected readonly selectedIndex = signal(0);
