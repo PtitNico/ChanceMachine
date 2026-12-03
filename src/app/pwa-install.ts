@@ -1,4 +1,5 @@
-import { Injectable, signal } from '@angular/core';
+import { inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
 
 /** The non-standard `beforeinstallprompt` event - Chromium-only, not part of the DOM spec, so
  *  it's not in TypeScript's own lib typings. */
@@ -19,10 +20,18 @@ interface BeforeInstallPromptEvent extends Event {
 @Injectable({ providedIn: 'root' })
 export class PwaInstall {
   private deferredPrompt: BeforeInstallPromptEvent | null = null;
+  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   readonly installable = signal(false);
 
   constructor() {
+
+    // Prerendering (Node): no window, nothing to install. `installable` stays false,
+    // so the prerendered HTML contains no install banner.
+    if (!this.isBrowser) {
+      return;
+    }
+
     // Already running as the installed app - there's nothing to offer, and `beforeinstallprompt`
     // wouldn't fire again for an already-installed PWA anyway. Wrapped in try/catch: this
     // project's Vitest/Node test environment doesn't provide a working `window.matchMedia`

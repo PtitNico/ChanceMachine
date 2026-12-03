@@ -84,12 +84,21 @@ export class OddsEngine {
   readonly slow = this._slow.asReadonly();
 
   computeSequence(attacks: SequencedAttack[], targets: SequenceTarget[]): void {
+    if (typeof Worker === 'undefined') {
+      // Prerendering (Node): no Web Worker, leave the default/empty state.
+      return;
+    }
+
     this.cancelInFlight();
 
     this._progress.set(0);
     this._error.set(null);
     this._cancelled.set(false);
-    this._slow.set(targets.some((target) => estimateSequenceComplexity(attacks, target) > MAX_SEQUENCE_COMPLEXITY));
+    this._slow.set(
+      targets.some(
+        (target) => estimateSequenceComplexity(attacks, target) > MAX_SEQUENCE_COMPLEXITY,
+      ),
+    );
     this.showTimer = setTimeout(() => this._calculating.set(true), SHOW_CALCULATING_DELAY_MS);
 
     const worker = new Worker(new URL('./sequence.worker', import.meta.url));

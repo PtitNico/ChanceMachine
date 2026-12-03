@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { afterNextRender, Component, inject } from '@angular/core';
 import { trackPwaInstall } from './analytics';
 import { OddsCalculator } from './odds-calculator/odds-calculator';
 import { PwaInstall } from './pwa-install';
@@ -22,10 +22,13 @@ export class App {
     // version immediately, rather than waiting for something else to inject it later.
     inject(PwaUpdate);
 
-    updateAppHeight();
-    const viewport = window.visualViewport;
-    (viewport ?? window).addEventListener('resize', updateAppHeight);
-    trackPwaInstall();
+    // Browser-only: never runs during prerendering (Node has no window/document).
+    afterNextRender(() => {
+      updateAppHeight();
+      const viewport = window.visualViewport;
+      (viewport ?? window).addEventListener('resize', updateAppHeight);
+      trackPwaInstall();
+    });
   }
 }
 

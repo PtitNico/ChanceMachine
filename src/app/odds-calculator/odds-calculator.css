@@ -10,9 +10,10 @@
   --brass: #c9973d;
   --brass-bright: #e6b95c;
   --steel: #6f95b3;
-  --control-h: 1.7rem; /* shared height for every control on a Target/Attack row (selects,
-                          Effects/remove buttons, the Tough checkbox's box) so their bottoms
-                          line up exactly instead of approximately */
+  --control-h: 1.7rem;
+  /* shared height for every control on a Target/Attack row (selects,
+                           Effects/remove buttons, the Tough checkbox's box) so their bottoms
+                           line up exactly instead of approximately */
 
   display: flex;
   flex-direction: column;
@@ -26,9 +27,10 @@
      actually work as intended: full-width on a narrow/phone viewport, capped and centered only once
      the viewport exceeds 500px. */
   flex: 1 1 auto;
-  min-width: 0; /* without this, the nowrap attack/target rows' min-content width would stop the
-                   flex item (and the whole page) from ever shrinking below it instead of just
-                   scrolling internally */
+  min-width: 0;
+  /* without this, the nowrap attack/target rows' min-content width would stop the
+                    flex item (and the whole page) from ever shrinking below it instead of just
+                    scrolling internally */
   font-family: 'Inter', system-ui, sans-serif;
   color: var(--text);
 }
@@ -59,14 +61,26 @@
   background: linear-gradient(180deg, var(--panel-raised), var(--bg));
 }
 
+.panel__titles {
+  min-width: 0;
+}
+
 .panel__eyebrow {
   display: block;
+  margin: 0 0 0.15rem;
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.7rem;
+  font-weight: normal;
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--brass);
-  margin-bottom: 0.15rem;
+}
+
+.panel__tagline {
+  margin: 0;
+  font-size: 0.68rem;
+  line-height: 1.3;
+  color: var(--text-dim);
 }
 
 .panel__body {

@@ -1,7 +1,15 @@
-import { AfterViewInit, ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
+import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
+  Component,
+  inject,
+  PLATFORM_ID,
+  ViewChild,
+} from '@angular/core';
 import { HAS_SEEN_ABOUT_KEY } from '../about-dialog/about-dialog';
 import { DialogShell } from '../dialog-shell/dialog-shell';
 import { CHANGELOG, LATEST_CHANGELOG_DATE } from './changelog.data';
+import { isPlatformBrowser } from '@angular/common';
 
 /** Set in localStorage whenever this dialog auto-opens (or is closed after auto-opening) so the
  *  same "what's new" entries never auto-open twice - see `ngAfterViewInit`. */
@@ -49,6 +57,8 @@ export class ChangelogDialog implements AfterViewInit {
   // first ever load, which would incorrectly read as "not their first visit" every single time.
   private readonly wasAlreadySeenAbout = hadAlreadySeenAbout();
 
+  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
+
   /**
    * Auto-opens once whenever entries have been added since a visitor last saw this dialog (opened
    * manually or auto-opened) - but never on a visitor's very first ever load. On that first load,
@@ -58,6 +68,9 @@ export class ChangelogDialog implements AfterViewInit {
    * seen it.
    */
   ngAfterViewInit(): void {
+    if (!this.isBrowser) {
+      return;
+    }
     if (!this.wasAlreadySeenAbout) {
       localStorage.setItem(LAST_SEEN_CHANGELOG_DATE_KEY, LATEST_CHANGELOG_DATE);
       return;
